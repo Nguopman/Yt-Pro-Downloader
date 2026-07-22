@@ -1,0 +1,16 @@
+# Ignore user-specific configuration and authentication
+config.json
+
+# Ignore download history and queues
+download_history.txt
+queue.txt
+proxies.txt
+
+# Ignore logs
+logs/
+
+# Ignore downloaded media files
+Videos/
+Audio/
+Assets/
+Downloads/
