@@ -13,7 +13,11 @@ function Build-BaseArgs {
         "--quiet",            
         "--progress",         
         "--progress-template", "download:Downloading Media: [%(progress._percent_str)s] | %(progress._downloaded_bytes_str)s of %(progress._total_bytes_str)s | ETA: %(progress._eta_str)s | Speed: %(progress._speed_str)s",
-        "--console-title", # This automatically updates the title bar with Sponsorblock & download progress
+        
+        "--progress-template", "download-title:Yt pro downloader - [%(progress._percent_str)s] | ETA: %(progress._eta_str)s",
+        "--progress-template", "postprocess-title:Yt pro downloader - Processing Media...",
+        "--console-title", 
+        
         "--concurrent-fragments", "$($global:AppConfig.ConcurrentDownloads)",
         "--retries", "$($global:AppConfig.Retries)",
         "--download-archive", $global:HistoryPath, 
@@ -25,9 +29,8 @@ function Build-BaseArgs {
         "--paths", "infojson:$global:CurrentAssetsFolder"
     )
 
-    if (-not [string]::IsNullOrWhiteSpace($global:AppConfig.CookieString)) {
-        $argsArray += "--add-header"
-        $argsArray += "Cookie: $($global:AppConfig.CookieString)"
+    if (-not [string]::IsNullOrWhiteSpace($global:AppConfig.CookieFile) -and (Test-Path $global:AppConfig.CookieFile)) {
+        $argsArray += "--cookies", "$($global:AppConfig.CookieFile)"
     }
 
     $proxy = Get-RandomProxy
@@ -110,78 +113,165 @@ function Set-DownloadPaths {
 }
 
 function Execute-YTDLP {
-    param([array]$ArgsList)
+    param(
+        [array]$BaseArgs,
+        [string]$Mode,
+        [array]$Urls
+    )
     
     Write-Host "`nReady to Execute." -ForegroundColor Cyan
     $bgChoice = Read-Host "Press [Enter] to download here, or type [B] to run in a Background Window"
     
+    # 1. IMMEDIATELY CLEAR HOST ONCE CHOICE IS MADE
+    Clear-Host
+
     if ($bgChoice -match "^[bB]$") {
-        Write-Host "Launching Detached Background Worker..." -ForegroundColor Yellow
+        Write-Host "Task handed off to Background Window! Returning to Menu..." -ForegroundColor Green
         
         $argString = ""
-        foreach ($arg in $ArgsList) {
-            $escapedArg = $arg -replace "'", "''"
-            $argString += "'$escapedArg', "
-        }
-        $argString = $argString.TrimEnd(", ")
+        foreach ($arg in $BaseArgs) { $argString += "'$($arg -replace "'", "''")'," }
+        $argString = $argString.TrimEnd(",")
         
-        $script = @"
-        `$Host.UI.RawUI.WindowTitle = 'Yt pro downloader - Background Worker'
+        $urlString = ""
+        foreach ($u in $Urls) { $urlString += "'$($u -replace "'", "''")'," }
+        $urlString = $urlString.TrimEnd(",")
+        
+        $bgScript = @"
+`$Host.UI.RawUI.WindowTitle = 'Yt pro downloader - Background Worker'
+`$BaseArgs = @($argString)
+`$Urls = @($urlString)
+`$Mode = '$Mode'
+
+if (`$Mode -eq 'Playlist') {
+    `$url = `$Urls[0]
+    Clear-Host
+    Write-Host "Fetching playlist data... Please wait." -ForegroundColor Yellow
+    `$cookieArgs = @()
+    `$cookieIndex = `$BaseArgs.IndexOf('--cookies')
+    if (`$cookieIndex -ge 0) { `$cookieArgs = @('--cookies', `$BaseArgs[`$cookieIndex+1]) }
+    
+    `$jsonRaw = (yt-dlp --flat-playlist --dump-json @cookieArgs `$url 2> `$null)
+    if (`$jsonRaw) {
+        `$json = `$jsonRaw | Where-Object { `$_ -match '^\s*{' } | ForEach-Object { `$_ | ConvertFrom-Json }
+        `$total = @(`$json).Count
+        
+        for (`$i = 0; `$i -lt `$total; `$i++) {
+            Clear-Host
+            Write-Host "Task `$(`$i+1)/`$total" -ForegroundColor Cyan
+            Write-Host "`$(`$i+1)) `$(`$json[`$i].title)" -ForegroundColor White
+            Write-Host "`nStarting Download..." -ForegroundColor Yellow
+            
+            `$taskArgs = `$BaseArgs + "--playlist-items" + "`$(`$i+1)" + `$url
+            & yt-dlp @taskArgs
+            
+            if (`$LASTEXITCODE -eq 0 -or `$LASTEXITCODE -eq 101) { Write-Host "`n✅ Download Completed" -ForegroundColor Green }
+            Start-Sleep 1
+        }
+    } else {
+        Write-Host "❌ Failed to fetch playlist data." -ForegroundColor Red
+    }
+} else {
+    `$total = `$Urls.Count
+    for (`$i = 0; `$i -lt `$total; `$i++) {
         Clear-Host
-        Write-Host '==========================================' -ForegroundColor Cyan
-        Write-Host '   Yt pro downloader - BACKGROUND WORKER  ' -ForegroundColor Yellow
-        Write-Host '==========================================' -ForegroundColor Cyan
-        Write-Host 'Downloading in progress... You can safely close this window when done.' -ForegroundColor Gray
-        Write-Host ''
+        Write-Host "Task `$(`$i+1)/`$total" -ForegroundColor Cyan
+        Write-Host "Fetching media info..." -ForegroundColor Gray
         
-        `$argsArray = @($argString)
-        try {
-            & yt-dlp @argsArray
-            if (`$LASTEXITCODE -eq 0 -or `$LASTEXITCODE -eq 101) {
-                Write-Host '`n[SUCCESS] Task Completed Successfully!' -ForegroundColor Green
-            } else {
-                Write-Host '`n[ERROR] Task Finished with Errors (Code: `$LASTEXITCODE).' -ForegroundColor Red
-                Write-Host 'Check your network connection or cookie authentication.' -ForegroundColor Yellow
-            }
-        } catch {
-            Write-Host '`nException during execution: `$_' -ForegroundColor Red
-        }
-        Write-Host '`nPress any key to close this window...'
-        `$null = `$Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+        `$title = (yt-dlp --print title `$Urls[`$i] 2>`$null) | Select-Object -Last 1
+        if (-not `$title) { `$title = "Unknown Title" }
+        
+        Clear-Host
+        Write-Host "Task `$(`$i+1)/`$total" -ForegroundColor Cyan
+        Write-Host "`$(`$i+1)) `$title" -ForegroundColor White
+        Write-Host "`nStarting Download..." -ForegroundColor Yellow
+        
+        `$taskArgs = `$BaseArgs + `$Urls[`$i]
+        & yt-dlp @taskArgs
+        
+        if (`$LASTEXITCODE -eq 0 -or `$LASTEXITCODE -eq 101) { Write-Host "`n✅ Download Completed" -ForegroundColor Green }
+        Start-Sleep 1
+    }
+}
+Write-Host "`nAll tasks finished. Press any key to close..."
+`$null = `$Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
 "@
-        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bgScript))
         Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Normal -EncodedCommand $encoded"
-        
-        Write-Host "Task handed off to Background Window! Returning to Menu..." -ForegroundColor Green
         Start-Sleep -Seconds 2
         return
     }
     
-    Write-Host "`nStarting Download..." -ForegroundColor Yellow
-    try {
-        & yt-dlp @ArgsList
+    # ==========================================
+    # FOREGROUND EXECUTION UI
+    # ==========================================
+    if ($Mode -eq 'Playlist') {
+        $url = $Urls[0]
+        Write-Host "Fetching playlist data... Please wait." -ForegroundColor Yellow
         
-        if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 101) {
-            Write-Host "`nDownload Completed Successfully!" -ForegroundColor Green
-            Show-ToastNotification -Title "Yt pro downloader" -Message "Download Completed Successfully!"
+        $cookieArgs = @()
+        $cookieIndex = $BaseArgs.IndexOf('--cookies')
+        if ($cookieIndex -ge 0) { $cookieArgs = @('--cookies', $BaseArgs[$cookieIndex+1]) }
+        
+        # Pre-fetch the playlist payload for precise task enumeration
+        $jsonRaw = (yt-dlp --flat-playlist --dump-json @cookieArgs $url 2> $null)
+        
+        if ($jsonRaw) {
+            # Safely parses NDJSON files specifically required by PowerShell 5.1
+            $json = $jsonRaw | Where-Object { $_ -match '^\s*{' } | ForEach-Object { $_ | ConvertFrom-Json }
+            $total = @($json).Count
+            
+            for ($i = 0; $i -lt $total; $i++) {
+                Clear-Host
+                Write-Host "Task $($i+1)/$total" -ForegroundColor Cyan
+                Write-Host "$($i+1)) $($json[$i].title)" -ForegroundColor White
+                Write-Host "`nStarting Download..." -ForegroundColor Yellow
+                
+                $taskArgs = $BaseArgs + "--playlist-items" + "$($i+1)" + $url
+                & yt-dlp @taskArgs
+                
+                if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 101) { 
+                    Write-Host "`n✅ Download Completed" -ForegroundColor Green 
+                    Show-ToastNotification -Title "Yt pro downloader" -Message "Task $($i+1) Completed Successfully!"
+                } else {
+                    Write-Host "`n❌ Download Failed (Code: $LASTEXITCODE)." -ForegroundColor Red
+                    Write-Host "Note: Ensure your cookies.txt file is linked in settings if video is restricted." -ForegroundColor Gray
+                }
+                Start-Sleep 1
+            }
         } else {
-            Write-Host "`n[ERROR] Download Finished with Errors (Code: $LASTEXITCODE)." -ForegroundColor Red
-            Write-Host "`n========================================================" -ForegroundColor Cyan
-            Write-Host "YouTube needs to confirm that you are not a robot." -ForegroundColor Yellow
-            Write-Host "Please add your YouTube browser cookies in Settings." -ForegroundColor Yellow
-            Write-Host "--------------------------------------------------------" -ForegroundColor Gray
-            Write-Host "Note: Authenticated browser cookies may be required for some downloads." -ForegroundColor Gray
-            Write-Host "To extract cookies, use the 'Cookies Extractor' extension from the Chrome Web Store:" -ForegroundColor Gray
-            Write-Host "https://chromewebstore.google.com/detail/cookies-extractor/gdbmkehljhmfcjgbjcfaklnabeccddna" -ForegroundColor Blue
-            Write-Host "Open YouTube, click the extension, copy as 'Header Cookie', and paste it in Settings." -ForegroundColor Gray
-            Write-Host "========================================================`n" -ForegroundColor Cyan
+            Write-Host "❌ Failed to fetch playlist data. Ensure your cookie file is linked if the playlist is restricted." -ForegroundColor Red
+            Start-Sleep 3
         }
-    } catch {
-        Write-Host "`nException during execution: $_" -ForegroundColor Red
-    } finally {
-        # Reset the console title after yt-dlp finishes using it
-        $Host.UI.RawUI.WindowTitle = "Yt pro downloader"
+    } else {
+        # Single & Batch UI Flow
+        $total = $Urls.Count
+        for ($i = 0; $i -lt $total; $i++) {
+            Clear-Host
+            Write-Host "Task $($i+1)/$total" -ForegroundColor Cyan
+            Write-Host "Fetching media info..." -ForegroundColor Gray
+            
+            $title = (yt-dlp --print title $Urls[$i] 2>$null) | Select-Object -Last 1
+            if (-not $title) { $title = "Unknown Title" }
+            
+            Clear-Host
+            Write-Host "Task $($i+1)/$total" -ForegroundColor Cyan
+            Write-Host "$($i+1)) $title" -ForegroundColor White
+            Write-Host "`nStarting Download..." -ForegroundColor Yellow
+            
+            $taskArgs = $BaseArgs + $Urls[$i]
+            & yt-dlp @taskArgs
+            
+            if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 101) { 
+                Write-Host "`n✅ Download Completed" -ForegroundColor Green
+                Show-ToastNotification -Title "Yt pro downloader" -Message "Task $($i+1) Completed Successfully!"
+            } else {
+                Write-Host "`n❌ Download Failed (Code: $LASTEXITCODE)." -ForegroundColor Red
+                Write-Host "Note: Ensure your cookies.txt file is linked in settings if video is restricted." -ForegroundColor Gray
+            }
+            Start-Sleep 1
+        }
     }
+    $Host.UI.RawUI.WindowTitle = "Yt pro downloader"
 }
 
 function Invoke-VideoDownload {
@@ -204,11 +294,12 @@ function Invoke-VideoDownload {
                 $url = Request-URL
                 if ([string]::IsNullOrWhiteSpace($url)) { continue }
                 Set-DownloadPaths -Type "Video" -Subfolder $null
+                
                 $argsList = Build-BaseArgs
                 $argsList += Build-VideoArgs
                 $argsList += "--output", "%(title)s.%(ext)s"
-                $argsList += $url
-                Execute-YTDLP -ArgsList $argsList
+                
+                Execute-YTDLP -BaseArgs $argsList -Mode "Single" -Urls @($url)
                 
                 $nextTask = Read-Host "`nAny Next Task for Video? [y/N]"
                 if ($nextTask -notmatch "^[yY]$") { $loop = $false }
@@ -218,6 +309,7 @@ function Invoke-VideoDownload {
                 while ($batchLoop) {
                     $subfolder = Get-SubfolderName -Type "batch"
                     Set-DownloadPaths -Type "Video" -Subfolder $subfolder
+                    
                     $urlsRaw = Read-Host "Enter up to 10 video URLs, separated by commas (,)"
                     $urls = $urlsRaw -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" } | Select-Object -First 10
                     
@@ -225,9 +317,8 @@ function Invoke-VideoDownload {
                         $argsList = Build-BaseArgs
                         $argsList += Build-VideoArgs
                         $argsList += "--output", "%(title)s.%(ext)s"
-                        foreach ($url in $urls) { $argsList += $url }
                         
-                        Execute-YTDLP -ArgsList $argsList
+                        Execute-YTDLP -BaseArgs $argsList -Mode "Batch" -Urls $urls
                     }
                     
                     $nextTask = Read-Host "`nWould you like to process another batch? [y/N] (Default: N)"
@@ -243,8 +334,8 @@ function Invoke-VideoDownload {
                 $argsList = Build-BaseArgs
                 $argsList += Build-VideoArgs
                 $argsList += "--output", "%(playlist_index)s - %(title)s.%(ext)s"
-                $argsList += $url
-                Execute-YTDLP -ArgsList $argsList
+                
+                Execute-YTDLP -BaseArgs $argsList -Mode "Playlist" -Urls @($url)
                 
                 $nextTask = Read-Host "`nAny Next Task for Video Playlist? [y/N]"
                 if ($nextTask -notmatch "^[yY]$") { $loop = $false }
@@ -274,11 +365,12 @@ function Invoke-AudioDownload {
                 $url = Request-URL
                 if ([string]::IsNullOrWhiteSpace($url)) { continue }
                 Set-DownloadPaths -Type "Audio" -Subfolder $null
+                
                 $argsList = Build-BaseArgs
                 $argsList += Build-AudioArgs
                 $argsList += "--output", "%(title)s.%(ext)s"
-                $argsList += $url
-                Execute-YTDLP -ArgsList $argsList
+                
+                Execute-YTDLP -BaseArgs $argsList -Mode "Single" -Urls @($url)
                 
                 $nextTask = Read-Host "`nAny Next Task for Audio? [y/N]"
                 if ($nextTask -notmatch "^[yY]$") { $loop = $false }
@@ -288,6 +380,7 @@ function Invoke-AudioDownload {
                 while ($batchLoop) {
                     $subfolder = Get-SubfolderName -Type "batch"
                     Set-DownloadPaths -Type "Audio" -Subfolder $subfolder
+                    
                     $urlsRaw = Read-Host "Enter up to 10 audio URLs, separated by commas (,)"
                     $urls = $urlsRaw -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" } | Select-Object -First 10
                     
@@ -295,9 +388,8 @@ function Invoke-AudioDownload {
                         $argsList = Build-BaseArgs
                         $argsList += Build-AudioArgs
                         $argsList += "--output", "%(title)s.%(ext)s"
-                        foreach ($url in $urls) { $argsList += $url }
                         
-                        Execute-YTDLP -ArgsList $argsList
+                        Execute-YTDLP -BaseArgs $argsList -Mode "Batch" -Urls $urls
                     }
                     
                     $nextTask = Read-Host "`nWould you like to process another batch? [y/N] (Default: N)"
@@ -313,8 +405,8 @@ function Invoke-AudioDownload {
                 $argsList = Build-BaseArgs
                 $argsList += Build-AudioArgs
                 $argsList += "--output", "%(playlist_index)s - %(title)s.%(ext)s"
-                $argsList += $url
-                Execute-YTDLP -ArgsList $argsList
+                
+                Execute-YTDLP -BaseArgs $argsList -Mode "Playlist" -Urls @($url)
                 
                 $nextTask = Read-Host "`nAny Next Task for Audio Playlist? [y/N]"
                 if ($nextTask -notmatch "^[yY]$") { $loop = $false }

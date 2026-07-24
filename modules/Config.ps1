@@ -12,7 +12,7 @@ function Load-AppConfig {
         EmbedChapters = $true
         SaveJSON = $true
         SaveSubtitles = $true
-        CookieString = ""
+        CookieFile = ""  # Replaced CookieString with CookieFile path
         ThemeColorMain = "Cyan"
         ThemeColorAccent = "Yellow"
     }
@@ -46,12 +46,12 @@ function Save-AppConfig {
 function Show-SettingsMenu {
     $loop = $true
     while ($loop) {
-        $Host.UI.RawUI.WindowTitle = "Yt Pro Downloader - Settings"
+        $Host.UI.RawUI.WindowTitle = "Yt pro downloader - Settings"
         Clear-Host
         Write-Host "==========================================" -ForegroundColor $global:AppConfig.ThemeColorMain
-        Write-Host "       Yt Pro Downloader - SETTINGS       " -ForegroundColor $global:AppConfig.ThemeColorAccent
+        Write-Host "       Yt pro downloader - SETTINGS       " -ForegroundColor $global:AppConfig.ThemeColorAccent
         Write-Host "==========================================" -ForegroundColor $global:AppConfig.ThemeColorMain
-        Write-Host "1. Manage YouTube Cookies (Auth)"
+        Write-Host "1. Manage YouTube Cookies (Auth File)"
         Write-Host "2. Concurrent Fragments: $($global:AppConfig.ConcurrentDownloads)"
         Write-Host "3. Max Retries: $($global:AppConfig.Retries)"
         Write-Host "4. Toggle Embed Thumbnail: $($global:AppConfig.EmbedThumbnail)"
@@ -84,35 +84,42 @@ function Manage-Cookies {
         Write-Host "          COOKIE MANAGEMENT               " -ForegroundColor Yellow
         Write-Host "==========================================" -ForegroundColor Cyan
         
-        # FIX: Determine the status and color safely before calling Write-Host
-        if ([string]::IsNullOrWhiteSpace($global:AppConfig.CookieString)) {
-            $status = "NOT SAVED"
-            $statusColor = "Red"
-        } else {
-            $status = "SAVED"
+        if (-not [string]::IsNullOrWhiteSpace($global:AppConfig.CookieFile) -and (Test-Path $global:AppConfig.CookieFile)) {
+            $status = "LINKED & ACTIVE"
             $statusColor = "Green"
+        } else {
+            $status = "NOT CONFIGURED / FILE MISSING"
+            $statusColor = "Red"
         }
         
-        Write-Host "Current Cookie Status: $status" -ForegroundColor $statusColor
+        Write-Host "Current Cookie File Status: $status" -ForegroundColor $statusColor
         Write-Host "------------------------------------------"
-        Write-Host "1. Paste New Header Cookie"
-        Write-Host "2. Delete Existing Cookie"
+        Write-Host "1. Link new cookies.txt File"
+        Write-Host "2. Unlink existing file"
         Write-Host "3. Back"
         Write-Host "==========================================" -ForegroundColor Cyan
         
         $choice = Read-Host "Select an option"
         switch ($choice) {
             "1" {
-                $newCookie = Read-Host "Paste your Header Cookie string here"
-                if (-not [string]::IsNullOrWhiteSpace($newCookie)) {
-                    $global:AppConfig.CookieString = $newCookie
-                    Write-Host "Cookie Saved successfully!" -ForegroundColor Green
-                    Start-Sleep 1
+                Write-Host "`nSimply drag and drop your downloaded cookies.txt file into this window" -ForegroundColor Yellow
+                $newPath = Read-Host "Or paste the full path manually"
+                
+                # Remove quotes if the user drag-and-dropped the file
+                $cleanPath = $newPath -replace '"', '' 
+                
+                if (Test-Path $cleanPath) {
+                    $global:AppConfig.CookieFile = $cleanPath
+                    Write-Host "`nCookie File Linked successfully!" -ForegroundColor Green
+                    Start-Sleep 2
+                } else {
+                    Write-Host "`nError: Cannot find file at that path." -ForegroundColor Red
+                    Start-Sleep 2
                 }
             }
             "2" {
-                $global:AppConfig.CookieString = ""
-                Write-Host "Cookie Deleted!" -ForegroundColor Green
+                $global:AppConfig.CookieFile = ""
+                Write-Host "`nCookie Unlinked!" -ForegroundColor Green
                 Start-Sleep 1
             }
             "3" { $cLoop = $false }
